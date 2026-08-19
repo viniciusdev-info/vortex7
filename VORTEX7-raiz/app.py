@@ -1,0 +1,495 @@
+import os
+import sqlite3
+from datetime import datetime
+
+from flask import Flask, render_template, request, redirect, url_for, session, flash, g
+from werkzeug.security import generate_password_hash, check_password_hash
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "database.db")
+
+app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "vortex7-dev-secret-key-change-in-production")
+
+
+# ---------------------------------------------------------------------------
+# Banco de dados
+# ---------------------------------------------------------------------------
+
+def get_db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB_PATH)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys = ON")
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(exception=None):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db():
+    is_new = not os.path.exists(DB_PATH)
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA foreign_keys = ON")
+    cur = conn.cursor()
+
+    cur.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            slug TEXT NOT NULL UNIQUE
+        );
+
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE,
+            password TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            description TEXT,
+            price REAL NOT NULL,
+            promo_price REAL,
+            category_id INTEGER NOT NULL,
+            image TEXT,
+            stock INTEGER NOT NULL DEFAULT 0,
+            rating REAL DEFAULT 4.5,
+            reviews_count INTEGER DEFAULT 0,
+            sizes TEXT,
+            colors TEXT,
+            featured INTEGER DEFAULT 0,
+            FOREIGN KEY (category_id) REFERENCES categories(id)
+        );
+        """
+    )
+    conn.commit()
+
+    cur.execute("SELECT COUNT(*) FROM categories")
+    if cur.fetchone()[0] == 0:
+        categorias = [
+            ("Futebol", "futebol"),
+            ("Academia", "academia"),
+            ("Corrida", "corrida"),
+            ("Tênis", "tenis"),
+            ("Acessórios", "acessorios"),
+        ]
+        cur.executemany("INSERT INTO categories (name, slug) VALUES (?, ?)", categorias)
+        conn.commit()
+
+    cur.execute("SELECT COUNT(*) FROM products")
+    if cur.fetchone()[0] == 0:
+        cat = {row[1]: row[0] for row in cur.execute("SELECT id, slug FROM categories")}
+        produtos = [
+            (
+                "Chuteira Vortex Strike Pro",
+                "Chuteira de alta performance para campo, com solado adaptativo e cravos de tração "
+                "extrema. Desenvolvida para quem busca velocidade e precisão em cada jogada.",
+                399.90, 319.90, cat["futebol"], "chuteira_strike.svg", 24, 4.8, 132,
+                "38,39,40,41,42,43,44", "Preto/Verde,Preto/Branco", 1,
+            ),
+            (
+                "Camisa Vortex Elite Dry-Fit",
+                "Camisa esportiva com tecnologia de secagem rápida e tecido respirável. Corte "
+                "atlético para máxima liberdade de movimento dentro e fora de campo.",
+                149.90, None, cat["futebol"], "camisa_elite.svg", 48, 4.6, 87,
+                "P,M,G,GG,XG", "Preto,Verde,Branco", 0,
+            ),
+            (
+                "Tênis Vortex Runner X1",
+                "Tênis de corrida com amortecimento em resposta dupla e cabedal ultraleve. "
+                "Projetado para longas distâncias sem abrir mão do conforto.",
+                459.90, 399.90, cat["corrida"], "tenis_runner_x1.svg", 18, 4.9, 210,
+                "37,38,39,40,41,42,43", "Preto/Verde,Cinza/Verde", 1,
+            ),
+            (
+                "Tênis Vortex Court Flex",
+                "Tênis casual e esportivo com entressola flexível e grip multidirecional. "
+                "Versátil para o dia a dia e treinos leves.",
+                379.90, None, cat["tenis"], "tenis_court_flex.svg", 32, 4.5, 64,
+                "37,38,39,40,41,42,43,44", "Preto,Verde,Branco/Preto", 0,
+            ),
+            (
+                "Regata Vortex Training",
+                "Regata de treino em tecido leve e elástico, ideal para musculação e treinos "
+                "de alta intensidade. Costura reforçada e caimento moderno.",
+                99.90, 79.90, cat["academia"], "regata_training.svg", 55, 4.4, 51,
+                "P,M,G,GG", "Preto,Verde,Cinza", 0,
+            ),
+            (
+                "Luvas Vortex Grip Power",
+                "Luvas de treino com palma reforçada e ajuste ergonômico em velcro. Proteção "
+                "e aderência para levantamentos pesados.",
+                89.90, None, cat["academia"], "luvas_grip_power.svg", 40, 4.3, 39,
+                "P,M,G", "Preto/Verde", 0,
+            ),
+            (
+                "Mochila Vortex Trail",
+                "Mochila esportiva com compartimento térmico, bolso para calçados e alças "
+                "acolchoadas. Resistente à água e feita para o dia a dia intenso.",
+                199.90, None, cat["acessorios"], "mochila_trail.svg", 21, 4.7, 45,
+                "Único", "Preto,Preto/Verde", 1,
+            ),
+            (
+                "Garrafa Térmica Vortex Hydro",
+                "Garrafa térmica de aço inoxidável, mantém a temperatura por até 12 horas. "
+                "Design ergonômico com pegada antiderrapante.",
+                69.90, 54.90, cat["acessorios"], "garrafa_hydro.svg", 60, 4.6, 98,
+                "600ml", "Preto,Verde", 0,
+            ),
+        ]
+        cur.executemany(
+            """INSERT INTO products
+               (name, description, price, promo_price, category_id, image, stock,
+                rating, reviews_count, sizes, colors, featured)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            produtos,
+        )
+        conn.commit()
+
+    conn.close()
+    return is_new
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def get_cart():
+    return session.get("cart", {})
+
+
+def save_cart(cart):
+    session["cart"] = cart
+    session.modified = True
+
+
+def cart_count():
+    cart = get_cart()
+    return sum(item["qty"] for item in cart.values())
+
+
+def get_product_or_404(product_id):
+    db = get_db()
+    return db.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+
+
+@app.context_processor
+def inject_globals():
+    db = get_db()
+    categories = db.execute("SELECT * FROM categories ORDER BY name").fetchall()
+    return {
+        "nav_categories": categories,
+        "cart_count": cart_count(),
+        "current_user": session.get("user_name"),
+    }
+
+
+def discount_percent(price, promo_price):
+    if promo_price and price > 0:
+        return round((1 - (promo_price / price)) * 100)
+    return 0
+
+
+app.jinja_env.filters["discount"] = discount_percent
+
+
+def format_price(value):
+    return f"{value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+app.jinja_env.filters["brl"] = format_price
+
+
+# ---------------------------------------------------------------------------
+# Rotas - Páginas principais
+# ---------------------------------------------------------------------------
+
+@app.route("/")
+def index():
+    db = get_db()
+    featured = db.execute(
+        "SELECT p.*, c.name as category_name FROM products p JOIN categories c ON p.category_id = c.id "
+        "WHERE p.featured = 1 ORDER BY p.id"
+    ).fetchall()
+    offers = db.execute(
+        "SELECT p.*, c.name as category_name FROM products p JOIN categories c ON p.category_id = c.id "
+        "WHERE p.promo_price IS NOT NULL ORDER BY p.id"
+    ).fetchall()
+    categories = db.execute("SELECT * FROM categories ORDER BY name").fetchall()
+    return render_template(
+        "index.html", featured=featured, offers=offers, categories=categories
+    )
+
+
+@app.route("/produtos")
+def produtos():
+    db = get_db()
+    query = "SELECT p.*, c.name as category_name, c.slug as category_slug FROM products p JOIN categories c ON p.category_id = c.id WHERE 1=1"
+    params = []
+
+    busca = request.args.get("q", "").strip()
+    if busca:
+        query += " AND (p.name LIKE ? OR p.description LIKE ?)"
+        params += [f"%{busca}%", f"%{busca}%"]
+
+    categoria = request.args.get("categoria", "").strip()
+    if categoria:
+        query += " AND c.slug = ?"
+        params.append(categoria)
+
+    ordenar = request.args.get("ordenar", "relevancia")
+    if ordenar == "menor_preco":
+        query += " ORDER BY COALESCE(p.promo_price, p.price) ASC"
+    elif ordenar == "maior_preco":
+        query += " ORDER BY COALESCE(p.promo_price, p.price) DESC"
+    elif ordenar == "avaliacao":
+        query += " ORDER BY p.rating DESC"
+    elif ordenar == "nome":
+        query += " ORDER BY p.name ASC"
+    else:
+        query += " ORDER BY p.featured DESC, p.id ASC"
+
+    items = db.execute(query, params).fetchall()
+    categories = db.execute("SELECT * FROM categories ORDER BY name").fetchall()
+
+    return render_template(
+        "produtos.html",
+        products=items,
+        categories=categories,
+        busca=busca,
+        categoria_ativa=categoria,
+        ordenar=ordenar,
+    )
+
+
+@app.route("/categoria/<slug>")
+def categoria(slug):
+    return redirect(url_for("produtos", categoria=slug))
+
+
+@app.route("/ofertas")
+def ofertas():
+    db = get_db()
+    items = db.execute(
+        "SELECT p.*, c.name as category_name FROM products p JOIN categories c ON p.category_id = c.id "
+        "WHERE p.promo_price IS NOT NULL ORDER BY p.id"
+    ).fetchall()
+    return render_template("ofertas.html", products=items)
+
+
+@app.route("/produto/<int:product_id>")
+def produto(product_id):
+    db = get_db()
+    p = db.execute(
+        "SELECT p.*, c.name as category_name, c.slug as category_slug FROM products p "
+        "JOIN categories c ON p.category_id = c.id WHERE p.id = ?",
+        (product_id,),
+    ).fetchone()
+    if not p:
+        flash("Produto não encontrado.", "error")
+        return redirect(url_for("produtos"))
+
+    related = db.execute(
+        "SELECT * FROM products WHERE category_id = ? AND id != ? LIMIT 4",
+        (p["category_id"], product_id),
+    ).fetchall()
+
+    sizes = [s.strip() for s in (p["sizes"] or "").split(",") if s.strip()]
+    colors = [c.strip() for c in (p["colors"] or "").split(",") if c.strip()]
+
+    return render_template(
+        "produto.html", p=p, related=related, sizes=sizes, colors=colors
+    )
+
+
+# ---------------------------------------------------------------------------
+# Carrinho
+# ---------------------------------------------------------------------------
+
+@app.route("/carrinho")
+def carrinho():
+    cart = get_cart()
+    db = get_db()
+    items = []
+    subtotal = 0.0
+    for key, data in cart.items():
+        p = get_product_or_404(data["product_id"])
+        if not p:
+            continue
+        unit_price = p["promo_price"] if p["promo_price"] else p["price"]
+        line_total = unit_price * data["qty"]
+        subtotal += line_total
+        items.append(
+            {
+                "key": key,
+                "product": p,
+                "qty": data["qty"],
+                "size": data.get("size"),
+                "color": data.get("color"),
+                "unit_price": unit_price,
+                "line_total": line_total,
+            }
+        )
+    return render_template("carrinho.html", items=items, subtotal=subtotal)
+
+
+@app.route("/carrinho/adicionar/<int:product_id>", methods=["POST"])
+def adicionar_carrinho(product_id):
+    p = get_product_or_404(product_id)
+    if not p:
+        flash("Produto não encontrado.", "error")
+        return redirect(url_for("produtos"))
+
+    qty = int(request.form.get("quantidade", 1))
+    qty = max(1, min(qty, p["stock"] if p["stock"] > 0 else 1))
+    size = request.form.get("tamanho", "")
+    color = request.form.get("cor", "")
+
+    key = f"{product_id}-{size}-{color}"
+    cart = get_cart()
+    if key in cart:
+        cart[key]["qty"] = min(cart[key]["qty"] + qty, p["stock"])
+    else:
+        cart[key] = {"product_id": product_id, "qty": qty, "size": size, "color": color}
+    save_cart(cart)
+
+    flash(f'"{p["name"]}" adicionado ao carrinho.', "success")
+
+    if request.form.get("comprar_agora"):
+        return redirect(url_for("carrinho"))
+    return redirect(request.referrer or url_for("produtos"))
+
+
+@app.route("/carrinho/atualizar/<key>", methods=["POST"])
+def atualizar_carrinho(key):
+    cart = get_cart()
+    if key in cart:
+        qty = int(request.form.get("quantidade", 1))
+        p = get_product_or_404(cart[key]["product_id"])
+        max_stock = p["stock"] if p else 99
+        qty = max(1, min(qty, max_stock))
+        cart[key]["qty"] = qty
+        save_cart(cart)
+    return redirect(url_for("carrinho"))
+
+
+@app.route("/carrinho/remover/<key>", methods=["POST"])
+def remover_carrinho(key):
+    cart = get_cart()
+    if key in cart:
+        del cart[key]
+        save_cart(cart)
+        flash("Item removido do carrinho.", "success")
+    return redirect(url_for("carrinho"))
+
+
+# ---------------------------------------------------------------------------
+# Autenticação
+# ---------------------------------------------------------------------------
+
+@app.route("/cadastro", methods=["GET", "POST"])
+def cadastro():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        confirm = request.form.get("confirm_password", "")
+
+        error = None
+        if not name or not email or not password:
+            error = "Preencha todos os campos."
+        elif len(password) < 6:
+            error = "A senha deve ter no mínimo 6 caracteres."
+        elif password != confirm:
+            error = "As senhas não coincidem."
+
+        if not error:
+            db = get_db()
+            existing = db.execute(
+                "SELECT id FROM users WHERE email = ?", (email,)
+            ).fetchone()
+            if existing:
+                error = "Este e-mail já está cadastrado."
+
+        if error:
+            flash(error, "error")
+            return render_template("cadastro.html", name=name, email=email)
+
+        db = get_db()
+        db.execute(
+            "INSERT INTO users (name, email, password, created_at) VALUES (?, ?, ?, ?)",
+            (name, email, generate_password_hash(password), datetime.utcnow().isoformat()),
+        )
+        db.commit()
+
+        user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        session["user_id"] = user["id"]
+        session["user_name"] = user["name"]
+        flash(f"Bem-vindo(a) à VORTEX 7, {user['name']}!", "success")
+        return redirect(url_for("index"))
+
+    return render_template("cadastro.html")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+
+        db = get_db()
+        user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+
+        if user and check_password_hash(user["password"], password):
+            session["user_id"] = user["id"]
+            session["user_name"] = user["name"]
+            flash(f"Bem-vindo(a) de volta, {user['name']}!", "success")
+            next_url = request.args.get("next") or url_for("index")
+            return redirect(next_url)
+
+        flash("E-mail ou senha inválidos.", "error")
+        return render_template("login.html", email=email)
+
+    return render_template("login.html")
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    flash("Você saiu da sua conta.", "success")
+    return redirect(url_for("index"))
+
+
+@app.route("/minha-conta")
+def minha_conta():
+    if "user_id" not in session:
+        flash("Faça login para acessar sua conta.", "error")
+        return redirect(url_for("login", next=url_for("minha_conta")))
+
+    db = get_db()
+    user = db.execute("SELECT * FROM users WHERE id = ?", (session["user_id"],)).fetchone()
+    return render_template("minha_conta.html", user=user)
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    with app.app_context():
+        init_db()
+    port = int(os.environ.get("PORT", 5000))
+    debug = os.environ.get("FLASK_DEBUG", "true").lower() == "true"
+    app.run(host="0.0.0.0", port=port, debug=debug)
+else:
+    with app.app_context():
+        init_db()

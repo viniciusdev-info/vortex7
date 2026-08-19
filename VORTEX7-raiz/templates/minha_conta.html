@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Minha Conta | VORTEX 7{% endblock %}
+
+{% block content %}
+<section class="page-header">
+  <div class="container">
+    <p class="breadcrumb"><a href="{{ url_for('index') }}">Início</a> / <span>Minha Conta</span></p>
+    <h1>Minha Conta</h1>
+  </div>
+</section>
+
+<section class="account-section">
+  <div class="container account-layout">
+    <div class="account-avatar-card">
+      <div class="account-avatar">{{ user['name'][0]|upper }}</div>
+      <h2>{{ user['name'] }}</h2>
+      <p>{{ user['email'] }}</p>
+      <a href="{{ url_for('logout') }}" class="btn btn-outline btn-block">SAIR DA CONTA</a>
+    </div>
+
+    <div class="account-details-card">
+      <h3>Dados da Conta</h3>
+      <div class="account-detail-row">
+        <span>Nome</span>
+        <strong>{{ user['name'] }}</strong>
+      </div>
+      <div class="account-detail-row">
+        <span>E-mail</span>
+        <strong>{{ user['email'] }}</strong>
+      </div>
+      <div class="account-detail-row">
+        <span>Cliente desde</span>
+        <strong>{{ user['created_at'][:10] }}</strong>
+      </div>
+
+      <div class="account-orders-empty">
+        <p>Você ainda não tem pedidos. Funcionalidade de pedidos chega em versões futuras da VORTEX 7.</p>
+        <a href="{{ url_for('produtos') }}" class="btn btn-primary">COMEÇAR A COMPRAR</a>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
